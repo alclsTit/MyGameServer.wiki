@@ -13,7 +13,6 @@
 ### 2. 서버 구조
 
 ![dummy_server_structure](https://github.com/user-attachments/assets/8a4b26e0-14d4-44d6-8688-832336664e46)
-my_server_structure.png)
 
 - `현재 위와 같은 예상구조에서 실시간 소켓서버로 활용될 네트워크 라이브러리를 구현 중입니다`
 - `기존에 구현해둔 개인서버를 내부 로직 변경 및 추가 수정하고 있습니다`
