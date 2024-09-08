@@ -347,7 +347,7 @@
 
 7. UserToken 
     1. 정의
-        - Connection 완료 후 생성되는 Client / Server의 연결정보를 갖고 있는 UserToken 추상 클래스
+        - `Connection 완료 후 생성되는 Client / Server의 연결정보를 갖고 있는 UserToken 추상 클래스`
     2. 위치
         - `MyGameServer\ServerEngine\Network\ServerSession\UserToken.cs`    
     3. 특징
@@ -471,7 +471,7 @@
 
 8. ClientUserToken
     1. 정의
-        - Client와의 Connection 완료 시 생성되는 Client의 UserToken 객체
+        - `Client와의 Connection 완료 시 생성되는 Client의 UserToken 객체`
     2. 위치
         - `MyGameServer\ServerEngine\Network\ServerSession\ClientUserToken.cs`     
     3. 특징
@@ -481,7 +481,7 @@
 
 9. ServerUserToken
     1. 정의
-        - Server와의 Connection 완료 시 생성되는 Server의 UserToken 객체
+        - `Server와의 Connection 완료 시 생성되는 Server의 UserToken 객체`
     2. 위치
         - `MyGameServer\ServerEngine\Network\ServerSession\ServerUserToken.cs`
     3. 특징
