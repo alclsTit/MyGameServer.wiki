@@ -1,2 +1,3 @@
 Network Library (GameServer)
-- C#(.net core)
+- C#(.Net core 8.0)
+- Redis, SQL(MSSQL), json...
