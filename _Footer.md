@@ -1,2 +1,493 @@
+# [개인 프로젝트]
 # [C#으로 구현한 게임서버 네트워크 라이브러리]
-1. 특징
+
+### 1. 특징
+1. 장르 : 실시간 소켓서버를 사용하는 게임서버장르 (ex: MMORPG, MORPG 혹은 수집형의 실시간 pvp 콘텐츠 등)를 염두하고 구현 진행 중
+2. 언어 : C# (.Net Core 8.0)<br>
+3. 개발 도구 : visual studio 2022, SSMS (MSSQL)
+4. 서버 구조 : 역할, 기능적으로 분산된 게임서버구조를 가정
+5. 프로젝트 주소
+    - https://github.com/alclsTit/MyGameServer (서버 라이브러리 프로젝트)
+    - https://github.com/alclsTit/CSharp_Project (서버 기능 모듈화 프로젝트)
+   
+### 2. 서버 구조
+
+![alt text](dummy_server_structure.png)
+
+- `현재 위와 같은 예상구조에서 실시간 소켓서버로 활용될 네트워크 라이브러리를 구현 중입니다`
+- `기존에 구현해둔 개인서버를 내부 로직 변경 및 추가 수정하고 있습니다`
+
+1. client
+   - 게임에 접속 및 플레이할 유저 
+
+2. login 
+   - 로그인 서버 (웹 서버 / c#을 활용한 rest api 서버로 구현 예정 중)
+   - 외부 플랫폼 서버와 연결되어 외부에서 생성한 계정에 대한 정보 컨트롤 및 내부 DB로부터 로그인 정보를 가져와 로그인처리 진행
+   - 특징
+     - 인증된 로그인 정보에 대해서만 gate 서버로 전달. gate 서버는 인증된 유저에 대한 정보만 관리
+      
+3. gate
+   - 중계 서버 (소켓 서버)
+   - 유저 세션관리, 서버간 패킷 중계
+   - 특징  
+     - 패킷 송수신과 관련된 부분과 콘텐츠 부분을 분리해서 작업할 수 있다
+     - 모든 게임서버에서 유저 세션정보를 가지고 있지 않아도되며 콘텐츠 단에서 네트워크 단에서 사용하는 유저 세션정보에 접근할 위험이 없다
+     - 하나의 서버에서 유저 세션을 모두 관리하기 때문에 중복로그인과 같은 처리가 상대적으로 용이하다   
+     - 클라이언트가 모든 서버에 붙어서 socket io 작업을 진행하지 않고 중계서버에서 진행하므로 콘텐츠 서버의 socket io 부하를 줄일 수 있다
+     - 멀티 프로세스로 구동 예정
+
+4. lobby
+   - 로비 서버
+   - 유저가 선택한 서버의 캐릭터에 대한 정보처리 및 인게임 진입 플로우 진행
+
+5. game
+   - 게임 서버
+   - 인게임 메인 로직이 구동되는 서버
+   - 특징
+     - 인게임 메인 로직 구현 (ex: 전투, 아이템 사용, 몬스터, 필드 이벤트(수집 등))
+     - 멀티 프로세스로 구동 예정     
+
+6. manager
+   - 데이터 매니징 서버
+   - 여러 게임서버의 데이터를 한 곳에서 관리할 필요가 있는 콘텐츠들에 대한 데이터 매니징 진행
+   - 특징
+     - 기능적으로 분산된 manager 서버 구현 예정 (ex:보스 몬스터 출현 스케줄러, 거래소, 캐시샵, 채널관리, 외부 서버에 api 전달 등) 
+
+7. database 
+   - 데이터 베이스 (RDBMS 사용)
+   - 중요도가 높은 비휘발성의 물리적 데이터 저장소로 사용
+   - 특징 
+     - 기능적으로 분산된 데이터베이스 구현 예정 (Login DB, Game DB ...)
+     - 데이터가 집중되는 테이블이 있는 경우 (ex: 캐릭터, 인벤토리 등) key 컬럼에 대한 모듈러 연산을 통한 테이블 파티셔닝 진행 예정 
+
+8. redis
+   - 캐시 메모리 서버 (redis 사용)
+   - 중요도가 낮거나 빈번하게 조회가 필요한 휘발성 데이터 저장소, 캐시 메모리로서 사용 
+
+
+### 4. 서버 세부사항
+
+1. SocketBase
+    - 정의
+      - `Raw Socket을 포함한 Socket Wrapper 추상클래스. Socket을 이용한 작업 진행`
+    - 위치
+      - `yGameServer\ServerEngine\Network\SystemLib\SocketBase.cs`
+    - 특징
+      - 사용자 정의 TCP 및 UDP 클래스가 상속하는 socket 관련 기능이 포함된 베이스 클래스 
+      - socket의 상태, 연결유무와 같은 공통기능과 관련된 로직을 포함한 멤버 메서드 존재
+      - socket의 상태의 경우 receive / send 를 동시에 갖고 있을 수 있기 때문에 enum에 대한 [Flags] 애트리뷰트를 설정하여 관리
+        ```c#
+        public abstract class SocketBase
+        {
+            // [0 0 0 0] [0 0 0 0] ([close][send/recv])
+            [Flags]
+            public enum eSocketState : int
+            {
+                None = 0,
+                Sending = 1,
+                SendComplete = 2,
+                Recving = 4,
+                RecvComplete = 8,
+                Closing = 16,
+                CloseComplete = 32
+            }
+
+            public enum eConnectState : int
+            {
+                NotConnected = 0,
+                Connected = 1
+            }
+            ...
+
+            // socket 연결 상태 세팅
+            public bool SetConnect(eConnectState flag)
+            {
+                if (eConnectState.NotConnected != flag || eConnectState.Connected != flag)
+                    return false;
+
+                int new_state = (int)flag;
+                var old_connected = mConnected;
+
+                return old_connected == Interlocked.Exchange(ref mConnected, new_state) ? true : false;
+            }
+
+            // socket 연결유무 확인
+            public bool IsConnected()
+            {
+                var old_connected = mConnected;
+                return old_connected == Interlocked.CompareExchange(ref mConnected, 1, 1) ? true : false;
+            }
+
+            // socket 상태 추가
+            public bool UpdateState(eSocketState state)
+            {
+                var old_state = mState;
+                var new_state = old_state | (int)state;
+
+                return old_state == Interlocked.Exchange(ref mState, new_state) ? true : false;
+            }
+
+            // socket 상태 제거
+            public bool RemoveState(eSocketState state)
+            {
+                var old_state = mState;
+                var new_state = old_state & ~(int)state;
+
+                return old_state == Interlocked.Exchange(ref mState, new_state) ? true : false;
+            }
+
+            ...
+        }
+        ``` 
+
+2. TcpSocket
+    - 정의
+      - `SocketBase 클래스를 상속하고 있는 Tcp 전용 Socket 클래스`
+    - 위치
+      - `MyGameServer\ServerEngine\Network\SystemLib\TcpSocket.cs`   
+    - 특징
+      - TcpSocket 전용 메서드 존재
+      - Tcp 소켓과 관련된 소켓 옵션 세팅
+        - Receive / Send 버퍼 사이즈 세팅, Receive / Send 타임아웃 세팅
+        - Tcp socket heartbeat 옵션 세팅
+
+3. ServerModule
+    - 정의 
+      - `실제 구동되는 서버들의 몸통 부분. 서버 모듈 클래스`
+    - 위치
+      - `MyGameServer\ServerEngine\Network\Server\ServerModule.cs`
+    - 특징
+      - 서버 프로세스가 띄워진 ip_address, port 정보 관리
+      - 해당 서버에 연결된 서버들에 대한 Listen 정보 관리
+      - 해당 서버에서 다른 서버의 연결을 받기위한 Acceptor 정보 관리
+      - 각종 풀링 정보 관리
+        - 해당 서버에 연결된 UserToken Pool 관리
+        - 해당 서버에 연결된 UserToken 들에 대한 send/recv SocketAsyncEventArgs Pool 관리
+        - 해당 서버에 연결된 UserToken 들에 대한 send/recv packet stream Pool 관리
+      - 해당 서버에 연결된 ClientUserToken에 대한 uid 제공을 위한 UidGenerator 존재
+      - 기타 정보
+        - 서버 모듈 이름 (ex: game, indun, game_manager, world_manager...)
+        - 서버 상태 (ex: initialized, SetupFinished, Running...)
+        - 로거 
+        - config
+
+4. NetworkSystemBase
+    - 정의
+      - `Acceptor, Connector의 공통 기능을 포함한 베이스 클래스`
+    - 위치
+      - `MyGameServer\ServerEngine\Network\SystemLib\NetworkSystemBase.cs`
+    - 특징
+      - Acceptor 및 Connector 가 공통으로 갖고 있거나 사용할 멤버나 메서드를 포함한 추상 클래스
+      - Acceptor 및 Connector의 상태 관리
+      - Logger 관리
+      - Start, Stop 추상 메서드 존재 
+
+5. TcpAcceptor
+    - 정의
+     - `Tcp 통신을 위한 Accept 기능을 가진 클래스` 
+    - 위치
+      - `MyGameServer\ServerEngine\Network\SystemLib\TcpAcceptor.cs`
+    - 특징
+      - 별도의 Thread를 할당하여 해당 Thread에서 단독으로 구동
+        - 다수의 client의 접속요청을 주기적으로 받는 io 작업을 진행해야되기 때문에 별도의 Thread를 할당  
+      - TcpAccetor 객체 생성시 Listen 소켓은 한개가 생성되도록 작업
+        - TcpAcceptor가 속한 ServerModule에서 여러개의 Acceptor가 필요한 경우 (ex: 하나의 서버에 다수의 다른 서버가 연결이 필요한 경우. 즉, game_manager 서버에 game 서버 여러대가 연결되는 경우 TcpAcceptor를 다수 생성)
+      - socket을 통한 비동기 accept 진행시 사용할 비동기 이벤트 객체 SocketAsyncEventArgs의 경우 풀링하여 객체를 꺼내와서 사용
+        - 풀링을 통한 빈번한 객체생성을 회피하여 객체 생성비용 최소화 및 미리 생성해둔 객체들에 대한 재활용
+            ```c#
+            public class TcpAcceptor : NetworkSystemBase
+            {
+                ...
+                private DisposableObjectPool<SocketAsyncEventArgs>? mAcceptEventArgsPool;
+                ...
+            }
+
+            public override bool Initialize(IConfigListen config_listen, IConfigEtc config_etc)
+            {
+                ...
+                mListenSocket = new TcpSocket(CreateListenSocket(), base.Logger);
+
+                var pool_default_size = m_config_etc.pools.list.FirstOrDefault(e => e.name.ToLower().Trim() == Name.ToLower().Trim())?.default_size;
+                int maximum_retained = true == pool_default_size.HasValue ? pool_default_size.Value : m_config_listen.max_connection;
+
+                mAcceptEventArgsPool = new DisposableObjectPool<SocketAsyncEventArgs>(
+                    new SocketEventArgsObjectPoolPolicy(OnAcceptCompleteHandler), 
+                    maximum_retained);
+                ...
+            }
+            ```
+        - 풀링 사이즈는 해당 서버에서 수용가능한 MAX_CONNECTION로 지정하며 해당 수치를 초과한 accept 시도에 대해서는 현재 연결된 accept 대상들 중 disconnect되어 여유가 생길 때까지 대기하도록 작업 진행   
+            ```c#
+            while (1 == mRunning)
+            {
+                while (true == CheckMaxConnection())
+                {
+                    // accept된 객체의 수가 현재 max_connection을 초과하게 되는 경우
+                    // 기존 connection이 disconnect 될 때까지 추가 connect를 받지 않고 대기
+                    Thread.Sleep(10);
+                }
+
+                mThreadBlockEvent.WaitOne();
+
+                SocketAsyncEventArgs? accept_event_args = null;
+                try
+                {
+                    accept_event_args = mAcceptEventArgsPool.Get();
+
+                    var pending = mListenSocket?.GetSocket?.AcceptAsync(accept_event_args);
+                    if (false == pending)
+                        OnAcceptCompleteHandler(null, accept_event_args);
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error($"Exception in TcpAcceptor.StartAccept() - {ex.Message} - {ex.StackTrace}", ex);
+                    if (null != accept_event_args)
+                        mAcceptEventArgsPool.Return(accept_event_args);
+                    mListenSocket?.DisconnectSocket();
+                }
+            }
+            ```
+        - 한번에 하나의 접속을 Thread-Safe하게 처리하기 위해서 AutoResetEvent 사용
+        - Connect - Accept 완료시 ServerModule 클래스에 정의된 UserToken 생성 및 Receive / Send 플로우 진행 및 Accept 관련 SocketAsyncEventArgs Pool에 다쓴 객체 초기화 후 반환 
+            ```c#
+            public void OnAcceptCompleteHandler(object? sender, SocketAsyncEventArgs e)
+            {
+                try
+                {
+                    ...
+
+                    // connection 완료시 UserToken 생성 및 해당 token에 대한 receive / send 로직 처리 진행
+                    ServerModule.OnNewClientCreateHandler(e, false);
+
+                    Interlocked.Increment(ref mAcceptCount);
+
+                    mThreadBlockEvent.Set();
+
+                    if (Logger.IsEnableDebug)
+                        Logger.Debug($"TcpAcceptor Accept Complete");
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error($"Exception in TcpAcceptor.OnAcceptCompleteHandler() - {ex.Message} - {ex.StackTrace}");
+                    Interlocked.Decrement(ref mAcceptCount);
+                }
+                finally
+                {
+                    // 사용된 객체 반환 
+                    mAcceptEventArgsPool?.Return(e);
+                }
+            }
+            ``` 
+
+6. TcpConnector
+    1. 정의
+        - `클라이언트 혹은 서버가 서버에 연결을 요청하기 위해 사용하는 Connector 클래스`
+    2. 위치
+        - `MyGameServer\ServerEngine\Network\SystemLib\TcpConnector.cs`
+    3. 특징
+        - TcpSocket 생성 및 별도의 Pool을 생성하지 않고 비동기 connect 진행시 사용할 SocketAsyncEventArgs 비동기 이벤트 객체 생성 후 입력 파라미터로 전달된 접속할 대상의 ip address, port에 대한 EndPoint 세팅 후 연결 시도 진행           
+            ```c#
+            public override bool Start(string address, ushort port, bool client_connect = true)
+            {
+                ...
+
+                try
+                {
+                    ...
+
+                    ConnectEventArgs = new SocketAsyncEventArgs();
+                    ConnectEventArgs.Completed += new EventHandler<SocketAsyncEventArgs>(OnConnectCompleteHandler);
+                    ConnectEventArgs.RemoteEndPoint = new IPEndPoint(IPAddress.Parse(address), port);
+                    ConnectEventArgs.UserToken = true == client_connect ? new ClientUserToken() : new ServerUserToken();
+
+                    var pending = mClientSocket.GetSocket?.ConnectAsync(ConnectEventArgs);
+                    if (false == pending)
+                        OnConnectCompleteHandler(null, ConnectEventArgs);
+
+                    ...
+
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error($"Exception in TcpConnector.StartConnect() - {ex.Message} - {ex.StackTrace}", ex);
+                    return false;
+                }
+            }
+            ``` 
+        - Connect - Accept 완료시 ServerModule 클래스에 정의된 UserToken 생성 및 Receive / Send 플로우 진행
+            ```c#
+            public void OnConnectCompleteHandler(object? sender, SocketAsyncEventArgs e)
+            {
+                ...
+                
+                try
+                {
+                    mRemoteEndpoint = (IPEndPoint?)e.RemoteEndPoint;
+
+                    if (e.UserToken is null)
+                    {
+                        Logger.Error($"Error in TcpConnector.OnConnectCompleteHandler() - UserToken is null");
+                        return;
+                    }
+
+                    // connection 완료시 UserToken 생성 및 해당 token에 대한 receive / send 로직 처리 진행
+                    ServerModule.OnNewClientCreateHandler(e, true);
+
+                    if (Logger.IsEnableDebug)
+                        Logger.Debug($"Debug in TcpConnector.OnConnectCompleteHandler() - [{Name}][{mRemoteEndpoint?.Address}:{mRemoteEndpoint?.Port}] Server join Complete");
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error($"Exception in TcpConnector.OnConnectCompleteHandler() - {ex.Message} - {ex.StackTrace}", ex);
+                    return;
+                }
+            }
+            ``` 
+
+7. UserToken 
+    1. 정의
+        - Connection 완료 후 생성되는 Client / Server의 연결정보를 갖고 있는 UserToken 추상 클래스
+    2. 위치
+        - `MyGameServer\ServerEngine\Network\ServerSession\UserToken.cs`    
+    3. 특징
+        - socket 통신용 (recv / send) 비동기 이벤트 객체 SocketAsyncEventArgs을 가지고 있으며 외부 Pool 객체로부터 가져온 해당 객체들을 사용하여 비동기 recv 및 send 진행  
+        - 별도의 sending queue 를 가지고 있으며 불특정 다수의 스레드에서 추가된 패킷 데이터를 큐잉  
+        - 별도의 스레드에서 현재 존재하는 UserToken 객체를 순회하며 SendAsyncEventArgs의 BuffList에 sending queue로부터 추가된 각각의 Buffer를 추가하여 클라이언트에 패킷 데이터를 모아서 보낸다
+          - 패킷 추가 스레드와 처리 스레드를 분리하여 패킷 처리속도를 증가시킬 수 있다
+          - 패킷을 일정부분 모아서 보내기 때문에 비동기 IO 빈도수를 상대적으로 줄일 수 있다
+        ```c#
+        public abstract class UserToken : IDisposable
+        {
+            // 여러 스레드에서 호출. 패킷 send 진행 시 큐에 동기로 데이터 추가
+            public virtual void StartSend(ArraySegment<byte> buffer)
+            {
+                ...
+
+                if (false == Socket.UpdateState(SocketBase.eSocketState.Sending))
+                    Logger.Error($"Error in UserToken.StartSend() - Fail to update send state [sending]");
+
+                return SendQueue.Writer.TryWrite(buffer);
+            }
+
+            // 여러 스레드에서 호출. 패킷 send 진행 시 큐에 비동기로 데이터 추가
+            public virtual ValueTask StartSendAsync(ArraySegment<byte> buffer, CancellationToken cancel_token)
+            {
+                ...
+
+                if (false == Socket.UpdateState(SocketBase.eSocketState.Sending))
+                    Logger.Error($"Error in UserToken.StartSendAsync() - Fail to update send state [sending]");
+
+                return SendQueue.Writer.WriteAsync(buffer, cancel_token);
+            }
+
+            // 별도의 패킷 처리 스레드에서 호출. 큐잉된 패킷 데이터들에 대한 실질적인 비동기 send 진행
+            public virtual async ValueTask SendAsync()
+            {
+                if (false == Connected)
+                    return;
+
+                if (null == SendQueue)
+                    return;
+
+                if (null == SendAsyncEvent)
+                    return;
+
+                SendQueue.Writer.Complete();
+                await foreach(var item in SendQueue.Reader.ReadAllAsync())
+                {
+                    SendAsyncEvent.BufferList?.Add(item);
+                }
+
+                var pending = Socket.GetSocket?.SendAsync(SendAsyncEvent);
+                if (false == pending)
+                {
+                    OnSendCompleteHandler(null, SendAsyncEvent);
+                }
+            }
+        }
+
+        public class ClientUserTokenManager : UserTokenManager
+        {
+            private ConcurrentDictionary<int, List<ClientUserToken>> mThreadUserTokens = new ConcurrentDictionary<int, List<ClientUserToken>>();
+
+            public ConcurrentDictionary<long, ClientUserToken> UserTokens { get; private set; } = new ConcurrentDictionary<long, ClientUserToken>();
+
+            ...
+
+            public async ValueTask Run(int index)
+            {
+                if (0 > index || base.m_config_network.max_io_thread_count <= index)
+                    throw new ArgumentException($"Index {index}");
+
+                while (true)
+                {
+                    foreach (var token in mThreadUserTokens[index])
+                    {
+                        await token.SendAsync();
+                    }
+
+                    Thread.Sleep(10);
+                }
+            }
+
+            ...
+        }
+
+        ```
+        - Socket Connection 완료시 UserToken의 StartReceive 메서드를 통해서 packet receive 진행. ServerModule로부터 할당받은 RecvStream의 buffer를 사용하여 RecvAsyncEvent (recv용 SocketAsyncEventArgs 객체)의 buffer를 세팅하고 비동기 recv 작업 진행 
+
+        ```c#
+        public virtual void StartReceive()
+        {
+            ...
+
+            try
+            {
+                // RecvStream 객체를 가져온뒤 미리할당해둔 버퍼를 RecvAsyncEvent에 세팅
+                var buffer = RecvMessageHandler?.GetBuffer;
+                if (buffer.HasValue)
+                {
+                    RecvAsyncEvent.SetBuffer(buffer: buffer.Value.Array, offset: buffer.Value.Offset, count: buffer.Value.Count);
+                    var pending = Socket.GetSocket?.ReceiveAsync(e: RecvAsyncEvent);
+                    if (false == pending)
+                        OnRecvCompleteHandler(null, e: RecvAsyncEvent);
+                }
+                else
+                {
+                    Logger.Error($"Error in UserToken.StartReceive() - Buffer Set Error");
+                    ProcessClose();
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.Error($"Exception in UserToken.StartReceive() - {ex.Message} - {ex.StackTrace}");
+                ProcessClose();
+                return;
+            }
+        }
+        ```
+
+8. ClientUserToken
+    1. 정의
+        - Client와의 Connection 완료 시 생성되는 Client의 UserToken 객체
+    2. 위치
+        - `MyGameServer\ServerEngine\Network\ServerSession\ClientUserToken.cs`     
+    3. 특징
+        - 클라이언트단에 속해있는 UserToken의 정보관리 
+          - 연결된 클라이언트 ip address, port 등
+        - 클라이언트와 Connection 이후 생성된 Socket을 사용하여 recv / send 진행  
+
+9. ServerUserToken
+    1. 정의
+        - Server와의 Connection 완료 시 생성되는 Server의 UserToken 객체
+    2. 위치
+        - `MyGameServer\ServerEngine\Network\ServerSession\ServerUserToken.cs`
+    3. 특징
+        - 서버단에 속해있는 UserToken의 정보관리   
+          - 연결된 서버의 ip address, port. 서버이름, 서버타입, 서버프로세스 아이디 등
+        - 서버와 Connection 이후 생성된 Socket을 사용하여 recv / send 진행 
+
+
+10. 
