@@ -490,4 +490,120 @@
         - 서버와 Connection 이후 생성된 Socket을 사용하여 recv / send 진행 
 
 
-10. 
+10. ProtoParser
+    1. 정의
+        - `패킷 직렬화 및 역직렬화 클래스 및 사용될 protobuf message`
+    2. 위치
+        - `MyGameServer\ServerEngine\Network\Message\PacketParser.cs`   
+        - `MyGameServer\ServerEngine\Network\Protocol\Proto\client_message.proto 및 MyGameServer\ServerEngine\Network\Protocol\output\ClientMessage.cs`
+        - `MyGameServer\ServerEngine\Network\Protocol\Proto\server_message.proto 및 MyGameServer\ServerEngine\Network\Protocol\output\ServerMessage.cs`
+    3. 특징
+        - Google.Protobuf를 사용한 직렬화 / 역직렬화 로직 구현 
+          - 직렬화시 바이너리형태로 변환하여 인코딩되므로 텍스트 기반의 xml, json 형식의 데이터를 전달하는 것보다 빠르고 사이즈가 작다
+          - IDL을 지원하기 때문에 언어 및 플랫폼이 다르더라도 데이터 통신이 가능하다
+          - 작성 포맷 (service, message, enum)이 존재하기 때문에 협업 시 규격화된 패킷 포맷으로 작성할 수 있다 
+        - 패킷 메시지는 헤더 + 바디로 구성
+          - 패킷 헤더 : 패킷 사이즈 + 패킷 타입
+          - 패킷 메시지 : Google.Protobuf로 작성한 message
+
+        ```c#
+        // proto 파일
+        // ---------------------------------------------------------------------------------------------------------------- 
+        syntax = "proto3";
+
+        // c#언어에 한하여 구체적인 namespace 설정
+        option csharp_namespace = "NetworkEngineMessage";
+
+        // proto 파일 안에서 enum, message, service 이름의 충돌방지 논리적 namespace
+        package ClientService;
+
+        // cpe : client protocol enum
+        // cpm : client protocol message
+
+        enum message_id
+        {
+            none = 0;
+            cpe_ping_pong_cs = 1;
+            cpe_ping_pong_sc = 2;
+            max = 65535;
+        }
+
+        message cpm_ping_pong_cs
+        {
+            string message = 1;
+        }
+
+        message cpm_ping_pong_sc
+        {
+            string message = 1;
+        }
+        // ---------------------------------------------------------------------------------------------------------------- 
+
+        public class ProtoParser
+        {
+            // 패킷 직렬화 
+            public ArraySegment<byte> Serialize<TMessage>(TMessage message, ushort message_id) where TMessage : IMessage
+            {
+                if (null == message)
+                    throw new ArgumentNullException(nameof(message));
+
+                if (0 > message_id || Utility.MAX_PACKET_DEFINITION_SIZE < message_id)
+                    throw new ArgumentOutOfRangeException(nameof(message_id));
+
+                try
+                {
+                    var header_size = Utility.MAX_PACKET_HEADER_SIZE + Utility.MAX_PACKET_HEADER_TYPE;
+                    var body_size = message.CalculateSize();
+                    var packet_size = header_size + body_size;
+
+                    int offset = 0;
+                    var buffer = new ArraySegment<byte>(new byte[packet_size]);
+
+                    Buffer.BlockCopy(BitConverter.GetBytes(header_size), 0, buffer.Array?? new byte[packet_size], offset, Utility.MAX_PACKET_HEADER_SIZE);
+                    offset += Utility.MAX_PACKET_HEADER_SIZE;
+
+                    Buffer.BlockCopy(BitConverter.GetBytes(message_id), 0, buffer.Array ?? new byte[packet_size], offset, Utility.MAX_PACKET_HEADER_TYPE);
+                    offset += Utility.MAX_PACKET_HEADER_TYPE;
+
+                    Buffer.BlockCopy(message.ToByteArray(), 0, buffer.Array ?? new byte[body_size], offset, body_size);
+
+                    return buffer;
+                }
+                catch (Exception)
+                {
+                    throw;
+                }
+            }
+
+            // proto 파일 컨버팅시 생성되는 message는 기본생성자를 포함하고 있다 > new() 제약조건 가능 
+            // 패킷 역직렬화
+            public TMessage Deserialize<TMessage>(ref ArraySegment<byte> buffer) where TMessage : IMessage<TMessage>, new()
+            {
+                if (null == buffer.Array)
+                    throw new ArgumentNullException(nameof(buffer));
+
+                try
+                {
+                    int offset = 0;
+                    var read_span = new ReadOnlySpan<byte>(buffer.Array, buffer.Offset, buffer.Count);
+
+                    var packet_size = BitConverter.ToUInt16(read_span.Slice(offset, Utility.MAX_PACKET_HEADER_SIZE));
+                    offset += Utility.MAX_PACKET_HEADER_SIZE;
+
+                    var message_id = BitConverter.ToUInt16(read_span.Slice(offset, Utility.MAX_PACKET_HEADER_TYPE));
+                    offset += Utility.MAX_PACKET_HEADER_TYPE;
+
+                    var header_size = Utility.MAX_PACKET_HEADER_SIZE + Utility.MAX_PACKET_HEADER_TYPE;
+                    var body_size = packet_size - header_size;
+
+                    var parser = new MessageParser<TMessage>(() => new TMessage());
+                    return parser.ParseFrom(buffer.Array, header_size, body_size);
+                }
+                catch (Exception)
+                {
+                    throw;
+                }
+            }
+        }
+
+        ``` 
