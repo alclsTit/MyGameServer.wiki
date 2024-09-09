@@ -343,7 +343,7 @@
                     return;
                 }
             }
-          
+            ```
 ![user_token](https://github.com/user-attachments/assets/977f9960-c73b-47a5-ad30-7649f2b0f904)
 
 7. UserToken 
@@ -641,12 +641,15 @@
 
         ``` 
 
+![stream(send_recv)](https://github.com/user-attachments/assets/f797ea66-5507-49a2-b8a7-5e638d288c78)
+
 11. ObjectPool
     1. 정의
         - `Microsoft.Extensions.ObjectPool을 이용한 오브젝트 풀`
     2. 위치
         - `MyGameServer\ServerEngine\Common\ObjectPool.cs`
     3. 특징
+        - SocketAsyncEventArgs, Stream 관련 ObjectPool 사용
         - Microsoft.Extensions.ObjectPool을 이용한 Non-GC Target 오브젝트 및 GC Target 오브젝트에 대한 Pool 클래스를 정의
           - 내부 객체를 제네릭 타입 매개변수에 대한 배열 (T[])로 관리
           - Get() >> 배열을 순회하며 배열에 대한 원소에 접근 시 lock-free 형태의 Interlocked를 통해 원자적으로 요소에 접근하여 대상을 획득 (Interlocked.Exchange 사용)
