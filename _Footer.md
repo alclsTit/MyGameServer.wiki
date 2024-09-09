@@ -171,6 +171,8 @@
         - 로거 
         - config
 
+        ![alt text](server_module.PNG)
+
 4. NetworkSystemBase
     - 정의
       - `Acceptor, Connector의 공통 기능을 포함한 베이스 클래스`
@@ -343,8 +345,9 @@
                     return;
                 }
             }
-            ```
-![user_token](https://github.com/user-attachments/assets/977f9960-c73b-47a5-ad30-7649f2b0f904)
+            ``` 
+
+        
 
 7. UserToken 
     1. 정의
@@ -357,6 +360,9 @@
         - 별도의 스레드에서 현재 존재하는 UserToken 객체를 순회하며 SendAsyncEventArgs의 BuffList에 sending queue로부터 추가된 각각의 Buffer를 추가하여 클라이언트에 패킷 데이터를 모아서 보낸다
           - 패킷 추가 스레드와 처리 스레드를 분리하여 패킷 처리속도를 증가시킬 수 있다
           - 패킷을 일정부분 모아서 보내기 때문에 비동기 IO 빈도수를 상대적으로 줄일 수 있다
+        
+        ![alt text](user_token.PNG)
+
         ```c#
         public abstract class UserToken : IDisposable
         {
@@ -641,15 +647,13 @@
 
         ``` 
 
-![stream(send_recv)](https://github.com/user-attachments/assets/f797ea66-5507-49a2-b8a7-5e638d288c78)
-
 11. ObjectPool
     1. 정의
         - `Microsoft.Extensions.ObjectPool을 이용한 오브젝트 풀`
     2. 위치
         - `MyGameServer\ServerEngine\Common\ObjectPool.cs`
     3. 특징
-        - SocketAsyncEventArgs, Stream 관련 ObjectPool 사용
+        - SocketAsyncEventArgs, Stream 관련 ObjectPool 사용 
         - Microsoft.Extensions.ObjectPool을 이용한 Non-GC Target 오브젝트 및 GC Target 오브젝트에 대한 Pool 클래스를 정의
           - 내부 객체를 제네릭 타입 매개변수에 대한 배열 (T[])로 관리
           - Get() >> 배열을 순회하며 배열에 대한 원소에 접근 시 lock-free 형태의 Interlocked를 통해 원자적으로 요소에 접근하여 대상을 획득 (Interlocked.Exchange 사용)
@@ -659,6 +663,8 @@
         - Microsoft.Extensions.ObjectPool에서는 객체 사용 및 반환에 대한 기능만 구현되어 있어 추가 기능은 아래의 래퍼 클래스에서 구현
           - `DisposableObjectPool`은 제네릭 타입에 GC의 대상이 아닌 IDisposable을 상속하고있는 `비관리 리소스가 대상으로 오며 풀링 객체 사용, 반환, 최대 풀링 객체 갯수, 현재 사용 중인 풀링 객체 갯수 등을 지원`
           - `NonDisposableObjectPool`은 제네릭 타입에 GC의 대상인 `관리 리소스가 대상으로 오며 풀링 객체 사용, 반환, 최대 풀링 객체 갯수, 현재 사용 중인 풀링 객체 갯수 등을 지원`
+            
+            ![alt text](stream(send_recv).PNG)
 
             ```c#
             #region ObjectPool - GC Target Object
