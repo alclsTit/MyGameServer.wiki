@@ -343,7 +343,8 @@
                     return;
                 }
             }
-            ``` 
+          
+![user_token](https://github.com/user-attachments/assets/977f9960-c73b-47a5-ad30-7649f2b0f904)
 
 7. UserToken 
     1. 정의
