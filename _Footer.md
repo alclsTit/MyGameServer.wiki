@@ -359,6 +359,38 @@
         ```c#
         public abstract class UserToken : IDisposable
         {
+            // protobuf 형식의 메시지를 받아 직렬화한 뒤 비동기로 메시지 큐잉
+            public virtual async ValueTask SendAsync<TMessage>(TMessage message, ushort message_id, CancellationToken canel_token) 
+                where TMessage : IMessage
+            {
+                try
+                {
+                    var buffer = mProtoParser.Serialize(message: message, message_id: message_id);
+                    await StartSendAsync(ref buffer, canel_token);
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error($"Exception in UserToken.SendAsync() - {ex.Message} - {ex.StackTrace}");
+                    return;
+                }
+            }
+
+            // protobuf 형식의 메시지를 받아 직렬화한 뒤 동기로 메시지 큐잉
+            public virtual bool Send<TMessage>(TMessage message, ushort message_id) 
+                where TMessage: IMessage
+            {
+                try
+                {
+                    var buffer = mProtoParser.Serialize(message: message, message_id: message_id);
+                    return StartSend(ref buffer);
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error($"Exception in UserToken.Send() - {ex.Message} - {ex.StackTrace}");
+                    return false;
+                }
+            }
+
             // 여러 스레드에서 호출. 패킷 send 진행 시 큐에 동기로 데이터 추가
             public virtual void StartSend(ArraySegment<byte> buffer)
             {
@@ -607,3 +639,134 @@
         }
 
         ``` 
+
+11. ObjectPool
+    1. 정의
+        - `Microsoft.Extensions.ObjectPool을 이용한 오브젝트 풀`
+    2. 위치
+        - `MyGameServer\ServerEngine\Common\ObjectPool.cs`
+    3. 특징
+        - Microsoft.Extensions.ObjectPool을 이용한 Non-GC Target 오브젝트 및 GC Target 오브젝트에 대한 Pool 클래스를 정의
+          - 내부 객체를 제네릭 타입 매개변수에 대한 배열 (T[])로 관리
+          - Get() >> 배열을 순회하며 배열에 대한 원소에 접근 시 lock-free 형태의 Interlocked를 통해 원자적으로 요소에 접근하여 대상을 획득 (Interlocked.Exchange 사용)
+          - Return() >> 배열을 순회하며 배열에 대한 원소에 접근 시 lock-free 형태의 Interlocked를 통해 null 값의 빈 공간이 있다면 반환 (Interlocked.CompareExchange 사용)
+          - 풀링 정책을 정하여 사용자 정의에 맞게 객체를 Create 가능
+          - `즉, MS의 ObjectPool을 사용한 이유는 최대한 lock-free하게 빈번하게 작동되는 풀링 객체 사용 및 반환 작업을 할 수 있어 성능면에서 커스텀 ObjectPool을 구현하는 것보다 유리하다고 판단되었기 때문이다`
+        - Microsoft.Extensions.ObjectPool에서는 객체 사용 및 반환에 대한 기능만 구현되어 있어 추가 기능은 아래의 래퍼 클래스에서 구현
+          - `DisposableObjectPool`은 제네릭 타입에 GC의 대상이 아닌 IDisposable을 상속하고있는 `비관리 리소스가 대상으로 오며 풀링 객체 사용, 반환, 최대 풀링 객체 갯수, 현재 사용 중인 풀링 객체 갯수 등을 지원`
+          - `NonDisposableObjectPool`은 제네릭 타입에 GC의 대상인 `관리 리소스가 대상으로 오며 풀링 객체 사용, 반환, 최대 풀링 객체 갯수, 현재 사용 중인 풀링 객체 갯수 등을 지원`
+
+            ```c#
+            #region ObjectPool - GC Target Object
+            public class NonDisposableObjectPool<T> : DefaultObjectPool<T> where T : class
+            {
+                private volatile int m_count = 0;
+                private int m_capacity = 0;
+
+                #region property
+                public int Count => m_count;
+                public int Capacity => m_capacity;
+                #endregion
+
+                public NonDisposableObjectPool(IPooledObjectPolicy<T> policy, int maxiumRetained) 
+                    : base(policy, maxiumRetained)
+                {
+                    m_capacity = maxiumRetained;
+                }
+
+                public new T Get()
+                {
+                    var item = base.Get();
+                    
+                    Interlocked.Increment(ref m_count);
+                    return item;
+                }
+
+                public new void Return(T obj)
+                {
+                    Interlocked.Decrement(ref m_count);
+
+                    base.Return(obj);
+                }
+            }
+            #endregion
+
+            #region ObjectPool - GC Non-Target Object
+            public class DisposableObjectPool<T> : DefaultObjectPool<T>, IDisposable where T : class, IDisposable
+            {
+                private ConcurrentBag<T> m_pools;
+                private bool m_disposed = false;
+
+                private volatile int m_count = 0;
+                private int m_capacity = 0;
+
+                #region property
+                // thread-safe (volatile read)
+                public int Count => m_count;
+                public int Capacity => m_capacity;
+                #endregion
+
+                public DisposableObjectPool(IPooledObjectPolicy<T> policy, int maximumRetained) 
+                    : base(policy, maximumRetained) 
+                {
+                    m_pools = new ConcurrentBag<T>();
+                    m_capacity = maximumRetained;
+                }
+
+                public new T Get()
+                {
+                    var item = base.Get();
+                    m_pools.Add(item);
+
+                    Interlocked.Increment(ref m_count);
+
+                    return item;
+                }
+
+                public new void Return(T obj)
+                {
+                    Interlocked.Decrement(ref m_count);
+
+                    base.Return(obj);
+                }
+
+                public virtual void Dispose()
+                {
+                    if (m_disposed)
+                        return;
+
+                    foreach (var item in m_pools)
+                        item.Dispose();
+
+                    m_pools.Clear();
+
+                    m_disposed = true;
+                }
+            }
+            #endregion
+            ```
+
+12. ConfigLoader
+    1. 정의 
+        - `config load 관련 작업을 진행하는 클래스`
+    2. 위치
+        - `MyGameServer\ServerEngine\Config\ConfigLoader.cs` 
+        - `MyGameServer\ServerEngine\Config\ConfigEtc.cs`
+           - config_etc 파일 정의 (pool, redis 등과 관련된 config 옵션 존재)
+        - `MyGameServer\ServerEngine\Config\ConfigNetwork.cs` 
+          - config_network 파일 정의 (socket, listen, network와 관련된 config 옵션 존재)
+    3. 특징 
+        - json 형태의 파일로 정의된 config 파일들을 읽어올 수 있는 기능을 가진 메서드 정의  
+        - config 파일은 서버의 .exe 실행파일이 있는 곳에 /data/config_etc.json or /data/config_network.json 과 같은 형식으로 생성
+
+13. Logger
+    1. 정의
+       - `서버에서 남겨진 각종 로그들을 기록하기 위해 외부 로거 라이브러리를 사용하여 정의한 로거 클래스`
+    2. 위치
+       - `MyGameServer\ServerEngine\Log\Logger.cs`   
+       - `MyGameServer\ServerEngine\Log\ILogFactory.cs`
+       - `MyGameServer\ServerEngine\Log\ConcreteLogger.cs`
+    3. 특징
+       - Thread-safe한 외부 로거 라이브러리를 사용
+       - SeriLog 및 Log4Net을 사용하여 Debug, Info, Warn, Error, Fatal의 5종류의 로그를 출력할 수 있도록 래퍼 클래스 구현 
+       - log 파일은 서버의 .exe 실행파일이 있는 곳에 /logs/serilog202408231720 과 같은 형태의 텍스트파일로 기록
