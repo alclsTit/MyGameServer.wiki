@@ -355,22 +355,112 @@
         - socket 통신용 (recv / send) 비동기 이벤트 객체 SocketAsyncEventArgs을 가지고 있으며 외부 Pool 객체로부터 가져온 해당 객체들을 사용하여 비동기 recv 및 send 진행  
         - 별도의 sending queue 를 가지고 있으며 불특정 다수의 스레드에서 추가된 패킷 데이터를 큐잉  
         - 별도의 스레드에서 현재 존재하는 UserToken 객체를 순회하며 SendAsyncEventArgs의 BuffList에 sending queue로부터 추가된 각각의 Buffer를 추가하여 클라이언트에 패킷 데이터를 모아서 보낸다
-          - 패킷 추가 스레드와 처리 스레드를 분리하여 패킷 처리속도를 증가시킬 수 있다
-          - 패킷을 일정부분 모아서 보내기 때문에 비동기 IO 빈도수를 상대적으로 줄일 수 있다
-        
+            - 패킷 추가 스레드와 처리 스레드를 분리하여 패킷 처리속도를 증가시킬 수 있다
+            - 패킷을 일정부분 모아서 보내기 때문에 비동기 IO 빈도수를 상대적으로 줄일 수 있다
+        - send 메서드에서 전달받은 패킷이 내부로직 문제로 정상적으로 전송되지 않았을 경우 혹은 한번에 패킷 데이터가 모두 전송되지 않았을 경우를 대비하여 백업용 sending queue를 추가하여 이를 활용하여 잔여 데이터송신 진행
+            - sending queue로 사용하는 Channel의 특성상 Channel.Writer.Complete 이후 새로운 Channel이 생성될 때까지 전달되는 패킷은 백업용 sending queue에 추가.
+            send 메서드 진행시, 백업큐를 선제적으로 확인하고 데이터가 있을 경우 기존 sending queue에 데이터를 추가하여 한꺼번에 데이터송신 진행  
+            - send 작업을 완료하였을 때, 전송된 바이트 수(byteTransferred)보다 SocketAsyncEventArgs 비동기 객체의 BufferList에 존재하는 Buffer의 크기의 합이 더 큰 경우, 
+              해당 send 작업을 통해 모든 데이터가 전송되지 않은 상태이므로 남아있는 데이터를 버퍼에 담아 재전송 진행  
+        - tcp socket 단에서 heartbeat를 통해서 네트워크 상에서의 단절을 위해 하트비트를 체크하는 것 이외에 session 단에서도 클라이언트와 서버간 주기적인 heartbeat 패킷 송수신을 통해 socket에 연결된 클라이언트가 비정상 상태인지 아닌지 구분하기 위하여 heartbeat 기능을 추가 
+         
         ![user_token](https://github.com/user-attachments/assets/71ca3520-1269-4fd4-a376-c445b6ced597)
 
         ```c#
         public abstract class UserToken : IDisposable
         {
-            // protobuf 형식의 메시지를 받아 직렬화한 뒤 비동기로 메시지 큐잉
-            public virtual async ValueTask SendAsync<TMessage>(TMessage message, ushort message_id, CancellationToken canel_token) 
-                where TMessage : IMessage
+              ...
+            // send backup queue
+            private ConcurrentQueue<SendStream> mSendBackupQueue = new ConcurrentQueue<SendStream>();   
+            // send queue
+            protected Channel<SendStream>? SendQueue { get; private set; }
+            // recv handler
+            public RecvMessageHandler? RecvMessageHandler { get; private set; }   
+            // packet parser
+             public ProtoParser mProtoParser { get; private set; } = new ProtoParser();
+
+            // heartbeat timer
+            private System.Threading.Timer? mBackgroundTimer = null;
+            private volatile int mHeartbeatCheckTime;
+            private volatile int mLastHeartbeatCheckTime;
+            private volatile int mHeartbeatCount;
+            ...
+
+            protected bool InitializeBase(...)
+            {
+                ...
+
+                // UseToken 생성 후 heartbeat_start_time(sec) 이후 heartbeat check 진행
+                mBackgroundTimer = new Timer(HeartbeatCheck, null,
+                              TimeSpan.FromSeconds(config_network.config_socket.heartbeat_start_time),
+                              TimeSpan.FromSeconds(config_network.config_socket.heartbeat_check_time));
+
+                return true;
+            }
+
+            // ThreadPool에서 가져온 임의의 작업자 스레드(백그라운드 스레드)에서 실행
+            // 자식 클래스에서 오버라이딩하여 사용할 수도 있으므로 일단 가상함수로 선언
+            public virtual void HeartbeatCheck(object? state)
             {
                 try
                 {
-                    var buffer = mProtoParser.Serialize(message: message, message_id: message_id);
-                    await StartSendAsync(ref buffer, canel_token);
+                    ...
+
+                    if (0 != Interlocked.CompareExchange(ref mHeartbeatCheckTime, 0, 0))
+                    {
+                        // 클라이언트로부터 heartbeat 패킷이 서버로 전달되었고
+                        // heartbeat interval이 지나서 체크되어야할 시간일 때.
+                        if (mLastHeartbeatCheckTime == Interlocked.CompareExchange(ref mHeartbeatCheckTime, mHeartbeatCheckTime, mLastHeartbeatCheckTime))
+                        {
+                            // 하트비트 시간이 갱신이 안되었다. 즉, 클라이언트로부터 하트비트 패킷이 제대로 전달이 되지 않았다
+                            int increased = Interlocked.Increment(ref mHeartbeatCount);
+                            if (null != mConfigSocket && increased >= mConfigSocket.heartbeat_count)
+                            {
+                                // disconnect session
+                                ProcessClose(true);
+
+                                ...
+                            }
+                        }
+                        else
+                        {
+                            Interlocked.Exchange(ref mHeartbeatCount, 0);
+                        }
+                    }
+                }
+                catch (Exception)
+                {
+                    throw;
+                }
+            }
+
+            // 클라이언트 or 서버로부터 전달받은 heartbeat 패킷 시간
+            public void SetHeartbeatCheckTime(int time)
+            {
+                if (0 != Interlocked.CompareExchange(ref mHeartbeatCheckTime, 0, 0))
+                    Interlocked.Exchange(ref mLastHeartbeatCheckTime, mHeartbeatCheckTime);
+
+                Interlocked.Exchange(ref mHeartbeatCheckTime, time);
+            }
+
+            // protobuf 형식의 메시지를 받아 직렬화한 뒤 비동기로 메시지 큐잉
+            public virtual async ValueTask SendAsync<TMessage>(TMessage message, ushort message_id, CancellationToken canel_token)  where TMessage : IMessage
+            {
+                ...
+
+                try
+                {
+                    SendStream stream = SendStreamPool.Get();
+                    if (mProtoParser.TrySerialize(message: message,
+                                                message_id: message_id,        
+                                                stream: stream))
+                    {
+                        await StartSendAsync(stream: stream, cancel_token: canel_token);
+                    }
+                    else
+                    {
+                        ...
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -378,32 +468,32 @@
                     return;
                 }
             }
-
-            // protobuf 형식의 메시지를 받아 직렬화한 뒤 동기로 메시지 큐잉
-            public virtual bool Send<TMessage>(TMessage message, ushort message_id) 
-                where TMessage: IMessage
-            {
-                try
-                {
-                    var buffer = mProtoParser.Serialize(message: message, message_id: message_id);
-                    return StartSend(ref buffer);
-                }
-                catch (Exception ex)
-                {
-                    Logger.Error($"Exception in UserToken.Send() - {ex.Message} - {ex.StackTrace}");
-                    return false;
-                }
             }
 
-            // 여러 스레드에서 호출. 패킷 send 진행 시 큐에 동기로 데이터 추가
-            public virtual void StartSend(ArraySegment<byte> buffer)
+             // protobuf 형식의 메시지를 받아 직렬화한 뒤 동기로 메시지 큐잉
+            public virtual bool Send<TMessage>(TMessage message, ushort message_id)
+                where TMessage : IMessage
             {
                 ...
 
-                if (false == Socket.UpdateState(SocketBase.eSocketState.Sending))
-                    Logger.Error($"Error in UserToken.StartSend() - Fail to update send state [sending]");
-
-                return SendQueue.Writer.TryWrite(buffer);
+                try
+                {
+                    SendStream stream = SendStreamPool.Get();
+                    if (mProtoParser.TrySerialize(message: message,
+                                                  message_id: message_id,
+                                                  stream: stream))
+                    {
+                        return StartSend(stream);
+                    }
+                    else
+                    {
+                        ...
+                    }
+                }
+                catch (Exception ex)
+                {
+                    ...
+                }
             }
 
             // 여러 스레드에서 호출. 패킷 send 진행 시 큐에 비동기로 데이터 추가
@@ -411,14 +501,90 @@
             {
                 ...
 
-                if (false == Socket.UpdateState(SocketBase.eSocketState.Sending))
-                    Logger.Error($"Error in UserToken.StartSendAsync() - Fail to update send state [sending]");
+                // mCompleteFlag = false 일 때만 queue에 데이터 추가
+                if (0 == Interlocked.CompareExchange(ref mCompleteFlag, 0, 0))
+                { 
+                    // send backup queue에 데이터가 있는지 없는지 확인하고 있다면, sending queue에 해당 데이터를 추가
+                    while(false == mSendBackupQueue.IsEmpty)
+                    {
+                        SendStream? backup_stream;
+                        if (mSendBackupQueue.TryPeek(out backup_stream))
+                        {
+                            try
+                            {
+                                SendQueue.Writer.WriteAsync(item: backup_stream, cancellationToken: cancel_token);
+                                
+                                mSendBackupQueue.TryDequeue(out backup_stream);
+                            }
+                            catch (Exception ex)
+                            {
+                                ...
+                                Task.Delay(5).WaitAsync(cancellationToken: cancel_token);
+                            }
+                        }
+                    }
 
-                return SendQueue.Writer.WriteAsync(buffer, cancel_token);
+                    try
+                    {
+                        SendQueue.Writer.WriteAsync(item: stream, cancellationToken: cancel_token);
+                    }
+                    catch (Exception ex)
+                    {
+                        mSendBackupQueue.Enqueue(item: stream);
+                       ...
+                    }
+                }
+                else
+                {
+                    mSendBackupQueue.Enqueue(stream);
+                }
+
+                return ValueTask.FromResult(true);
+            }
+
+            // 여러 스레드에서 호출. 패킷 send 진행 시 큐에 동기로 데이터 추가
+            public virtual void StartSend(ArraySegment<byte> buffer)
+            {
+                ...
+
+                 // mCompleteFlag = false 일 때만 queue에 데이터 추가
+                if (0 == Interlocked.CompareExchange(ref mCompleteFlag, 0, 0))
+                {
+                    // send backup queue에 데이터가 있는지 없는지 확인하고 있다면, sending queue에 해당 데이터를 추가
+                    while(false == mSendBackupQueue.IsEmpty)
+                    {
+                        SendStream? backup_stream = null;
+                        if (mSendBackupQueue.TryDequeue(out backup_stream))
+                        {
+                            if (false == SendQueue.Writer.TryWrite(item: backup_stream))
+                            {
+                                ...
+                                Task.Delay(5).Wait();
+                                mSendBackupQueue.Enqueue(backup_stream);
+
+                                continue;
+                            }
+                        }
+                    }
+
+                    if (!SendQueue.Writer.TryWrite(item: stream))
+                    {
+                        // channel에 데이터 추가가 실패하면 backup queue에 추가하여 이후에 처리한다
+                        mSendBackupQueue.Enqueue(stream);                    
+                        ...             
+                    }
+                }
+                else
+                {
+                    mSendBackupQueue.Enqueue(stream);
+                }
+                
+                return true;
             }
 
             // 별도의 패킷 처리 스레드에서 호출. 큐잉된 패킷 데이터들에 대한 실질적인 비동기 send 진행
-            public virtual async ValueTask SendAsync()
+            // io_thread가 5개일 경우 5개의 스레드에서 각 호출
+            public virtual async ValueTask ProcessSendAsync()
             {
                 if (false == Connected)
                     return;
@@ -429,16 +595,74 @@
                 if (null == SendAsyncEvent)
                     return;
 
-                SendQueue.Writer.Complete();
-                await foreach(var item in SendQueue.Reader.ReadAllAsync())
+                // 해당 메서드가 호출되는 순간 Channel.Writer를 Complete로 변경. 더 이상 queue에 데이터 추가가 안됨
+                if (0 == Interlocked.CompareExchange(ref mCompleteFlag, 1, 0))
                 {
-                    SendAsyncEvent.BufferList?.Add(item);
-                }
+                    SendQueue.Writer.Complete();
+            
+                    await foreach(var item in SendQueue.Reader.ReadAllAsync())
+                        SendAsyncEvent.BufferList?.Add(item.Buffer);
 
-                var pending = Socket.GetSocket?.SendAsync(SendAsyncEvent);
-                if (false == pending)
+                    //channel의 complete 호출시 해당 channel을 재사용하는것이 아닌 새로운 channel을 생성하여 이후로직을 처리
+                    //mCompleteFlag = 0;
+                    if (null != mConfigSocket)
+                        SendQueue = Channel.CreateBounded<SendStream>(capacity: mConfigSocket.send_buff_size);
+                    else
+                        SendQueue = Channel.CreateBounded<SendStream>(capacity: Utility.MAX_SEND_BUFFER_SIZE_COMMON);
+
+                    var pending = Socket.GetSocket?.SendAsync(SendAsyncEvent);
+                    if (false == pending)
+                        OnSendCompleteHandler(null, SendAsyncEvent);
+                }
+            }
+
+            // send callback handler
+            public virtual void OnSendCompleteHandler(object? sender, SocketAsyncEventArgs e)
+            {
+                try
                 {
-                    OnSendCompleteHandler(null, SendAsyncEvent);
+                    var socket_error = e.SocketError;
+                    var bytes_transferred = e.BytesTransferred;
+
+                    if (false == AsyncCallbackChecker.CheckCallbackHandler(socket_error, bytes_transferred))
+                    {
+                        Logger.Error($"Error in UserToken.OnSendCompleteHandler() - SocketError = {socket_error}, BytesTransferred = {bytes_transferred}");
+                        return;
+                    }
+
+                    // 네트워크 상태이상으로 한번에 보내지지 못한 미처리패킷에 대한 후처리 진행
+                    if (null != e.BufferList)
+                    {
+                        // e.BytesTransferred(실제 전송한 바이트 수)가 BufferList의 각 사이즈 합계(버퍼리스트 총 바이트 수)보다 작다면 재전송
+                        int buffer_bytes_transferred = e.BufferList.Sum(buffer => buffer.Count);
+
+                        if (bytes_transferred < buffer_bytes_transferred)
+                        {
+                            Logger.Warn($"Warning in UserToken.OnSendCompleteHandler() - Partial send detected. Transferred {bytes_transferred} bytes, expected {buffer_bytes_transferred}");
+
+                            List<ArraySegment<byte>> remaining_buffers = GetRemainingBuffers(buffer_list: e.BufferList, bytesTransferred: bytes_transferred);
+
+                            e.BufferList = remaining_buffers;
+
+                            var pending = Socket.GetSocket?.SendAsync(e);
+                            if (false == pending)
+                                OnSendCompleteHandler(sender, e);
+                        }
+                        else
+                        {
+                            // 모든 데이터가 정상적으로 전달
+                            if (Logger.IsEnableDebug)
+                                Logger.Debug($"All data sent successfully. Transferred {bytes_transferred} bytes. expected {buffer_bytes_transferred}");
+                        }
+                    }
+                    else
+                    {
+                        Logger.Error($"Error in UserToken.OnSendCompleteHandler() - Send BufferList is Empty. e.BufferList is null");
+                    }
+                }
+                catch (Exception ex) 
+                {
+                    Logger.Error($"Exception in UserToken.OnSendCompleteHandler() - {ex.Message} - {ex.StackTrace}", ex);
                 }
             }
         }
@@ -472,7 +696,10 @@
 
         ```
         - Socket Connection 완료시 UserToken의 StartReceive 메서드를 통해서 packet receive 진행. ServerModule로부터 할당받은 RecvStream의 buffer를 사용하여 RecvAsyncEvent (recv용 SocketAsyncEventArgs 객체)의 buffer를 세팅하고 비동기 recv 작업 진행 
-
+            - 기존 RecvStream의 buffer에 전달받은 패킷 데이터를 offset부터 패킷 사이즈만큼 할당하여 이를 참조하는 ArraySegment<byte>를 할당받아 직렬화된 패킷을 역직렬화하여 재조립
+            - 재조립된 패킷의 type에 맞는 callback handler를 실행하여 패킷 데이터를 이용한 로직처리 진행
+            - 이후의 패킷을 계속 수신하기 위헤서 receive 함수인 StartReceive를 실행
+              
         ```c#
         public virtual void StartReceive()
         {
@@ -503,6 +730,72 @@
                 return;
             }
         }
+
+        // recv callback handler
+        public virtual void OnRecvCompleteHandler(object? sender, SocketAsyncEventArgs e)
+        {
+            var socket_error = e.SocketError;
+            var bytes_transferred = e.BytesTransferred;
+
+            if (false == AsyncCallbackChecker.CheckCallbackHandler(socket_error, bytes_transferred))
+            {
+                Logger.Error($"Error in UserToken.OnRecvCompleteHandler() - SocketError = {socket_error}, BytesTransferred = {bytes_transferred}");
+                return;
+            }
+
+            if (null == RecvMessageHandler)
+            {
+                Logger.Error($"Error in UserToken.OnRecvCompleteHandler() - RecvMessageHandler is null");
+                return;
+            }
+
+            Socket.RemoveState(SocketBase.eSocketState.Recving);
+
+            try
+            {
+                if (false == RecvMessageHandler.WriteMessage(bytes_transferred))
+                {
+                    Logger.Error($"Error in UserToken.OnRecvCompleteHandler() - Buffer Write Error");
+                    return;
+                }
+
+                ArraySegment<byte> recv_buffer;
+                var read_result = RecvMessageHandler.TryGetReadBuffer(out recv_buffer);
+                if (false == read_result && null != mConfigNetwork)
+                {
+                    int max_recv_buffer = mConfigNetwork.config_socket.recv_buff_size;
+                    RecvMessageHandler.ResetBuffer(new RecvStream(buffer_size: max_recv_buffer), max_recv_buffer);
+
+                    RecvMessageHandler.TryGetReadBuffer(out recv_buffer);
+
+                    Logger.Warn($"Warning in UserToken.OnRecvCompleteHandler() - RecvStream is created by new allocator");
+                }
+
+                var process_length = RecvMessageHandler?.ProcessReceive(recv_buffer);
+                if (false == process_length.HasValue || 
+                    0 > process_length || RecvMessageHandler?.GetHaveToReadSize < process_length)
+                {
+                    Logger.Error($"Error in UserToken.OnRecvCompleteHandler() - Buffer Processing Error. Read bytes = {process_length}");
+                    return; 
+                }
+
+
+                if (false == RecvMessageHandler?.ReadMessage(process_length.Value))
+                {
+                    Logger.Error($"Error in UserToken.OnRecvCompleteHandler() - Buffer Read Error");
+                    return;
+                }
+
+                StartReceive();
+
+            }
+            catch (Exception ex)
+            {
+                Logger.Error($"Exception in UserToken.OnRecvCompleteHandler() - {ex.Message} - {ex.StackTrace}");
+                return;
+            }
+        }
+
         ```
 
 8. ClientUserToken
