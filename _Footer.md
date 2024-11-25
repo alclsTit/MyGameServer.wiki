@@ -987,76 +987,77 @@
         {
             string message = 1;
         }
+        
         // ---------------------------------------------------------------------------------------------------------------- 
+        
+        // 서버에서 사용하는 MessageParser 전역처리 
+        //  - Deserialize 진행시 생성 및 파괴를 통한 과도한 GC 발생되는 것을 방지
+        //  - 메모리 효율성
+        public static class ProtoMessageParser
+        {
+            private enum eMessageType
+            {
+                Client = 0,
+                Server = 1
+            }
+
+            private static bool m_initialized = false;
+            private static readonly int m_client_index = (int)eMessageType.Client;
+            private static readonly int m_server_index = (int)eMessageType.Server;
+
+            // 0: client message
+            // 1: server message
+            private static readonly List<Dictionary<ushort, MessageParser>> m_parsers = new List<Dictionary<ushort, MessageParser>>()
+            {
+                new Dictionary<ushort, MessageParser>(),    // client parser
+                new Dictionary<ushort, MessageParser>()     // server parser
+            };
+
+            public static MessageParser? GetClientParser(ushort message_id) => GetParser(m_client_index, message_id);
+            public static MessageParser? GetServerParser(ushort message_id) => GetParser(m_server_index, message_id);
+
+            public static void InitializeClientMessageParsers()
+            {
+                //AddClientMessageParser(message_id: message_id.CpePingPongCs);
+                //AddClientMessageParser(message_id: message_id.CpePingPongSc);
+            }
+
+            public static void InitializeServerMessageParsers()
+            {
+                AddServerMessageParser(message_id: message_id.SpePingPongCs);
+                AddServerMessageParser(message_id: message_id.SpePingPongSc);
+            }
+
+            public static void AddClientMessageParser<TMessage>(ushort message_id)
+                where TMessage : IMessage<TMessage>, new()
+            {
+                m_parsers[m_client_index].Add(message_id, new MessageParser<TMessage>(() => new TMessage()));
+            }
+
+            public static void AddServerMessageParser<TMessage>(ushort message_id)
+                where TMessage : IMessage<TMessage>, new()
+            {
+                m_parsers[m_server_index].Add(message_id, new MessageParser<TMessage>(() => new TMessage()));
+            }
+
+            private static MessageParser? GetParser(int index, ushort message_id)
+            {
+                return m_parsers[index].TryGetValue(message_id, out var parser) ? parser : null;
+            }
+
+            public static void SetInitializeFlag(bool flag)
+            {
+                m_initialized = flag;
+            }
+
+            public static bool GetInitializeFlag()
+            {
+                return m_initialized;
+            }
+        }
 
         public class ProtoParser
         {
-            // 서버에서 사용하는 MessageParser 전역처리 
-            //  - Deserialize 진행시 생성 및 파괴를 통한 과도한 GC 발생되는 것을 방지
-            //  - 메모리 효율성
-            public static class ProtoMessageParser
-            {
-                private enum eMessageType
-                {
-                    Client = 0,
-                    Server = 1
-                }
-
-                private static bool m_initialized = false;
-                private static readonly int m_client_index = (int)eMessageType.Client;
-                private static readonly int m_server_index = (int)eMessageType.Server;
-
-                // 0: client message
-                // 1: server message
-                private static readonly List<Dictionary<ushort, MessageParser>> m_parsers = new List<Dictionary<ushort, MessageParser>>()
-                {
-                    new Dictionary<ushort, MessageParser>(),    // client parser
-                    new Dictionary<ushort, MessageParser>()     // server parser
-                };
-
-                public static MessageParser? GetClientParser(ushort message_id) => GetParser(m_client_index, message_id);
-                public static MessageParser? GetServerParser(ushort message_id) => GetParser(m_server_index, message_id);
-
-                public static void InitializeClientMessageParsers()
-                {
-                    //AddClientMessageParser(message_id: message_id.CpePingPongCs);
-                    //AddClientMessageParser(message_id: message_id.CpePingPongSc);
-                }
-
-                public static void InitializeServerMessageParsers()
-                {
-                    AddServerMessageParser(message_id: message_id.SpePingPongCs);
-                    AddServerMessageParser(message_id: message_id.SpePingPongSc);
-                }
-
-                public static void AddClientMessageParser<TMessage>(ushort message_id)
-                    where TMessage : IMessage<TMessage>, new()
-                {
-                    m_parsers[m_client_index].Add(message_id, new MessageParser<TMessage>(() => new TMessage()));
-                }
-
-                public static void AddServerMessageParser<TMessage>(ushort message_id)
-                    where TMessage : IMessage<TMessage>, new()
-                {
-                    m_parsers[m_server_index].Add(message_id, new MessageParser<TMessage>(() => new TMessage()));
-                }
-
-                private static MessageParser? GetParser(int index, ushort message_id)
-                {
-                    return m_parsers[index].TryGetValue(message_id, out var parser) ? parser : null;
-                }
-
-                public static void SetInitializeFlag(bool flag)
-                {
-                    m_initialized = flag;
-                }
-
-                public static bool GetInitializeFlag()
-                {
-                    return m_initialized;
-                }
-            }
-
             // serialize protobuf message
             //  - 전달받은 Stream 객체의 버퍼에 메시지 직렬화
             public ArraySegment<byte> Serialize<TMessage>(TMessage message, ushort message_id, SendStream stream) where TMessage : IMessage
