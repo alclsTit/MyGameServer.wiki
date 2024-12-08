@@ -505,7 +505,7 @@
             }
 
             // protobuf 형식의 메시지를 받아 직렬화한 뒤 비동기로 메시지 큐잉
-            public virtual async ValueTask SendAsync<TMessage>(TMessage message, ushort message_id, CancellationToken canel_token)  where TMessage : IMessage
+            public virtual async Task SendAsync<TMessage>(TMessage message, ushort message_id, CancellationToken canel_token)  where TMessage : IMessage
             {
                 ...
 
@@ -669,7 +669,7 @@
 
             // 별도의 패킷 처리 스레드에서 호출. 큐잉된 패킷 데이터들에 대한 실질적인 비동기 send 진행
             // io_thread가 5개일 경우 5개의 스레드에서 각 호출
-            public virtual async ValueTask ProcessSendAsync()
+            public virtual async Task ProcessSendAsync()
             {
                 if (!Connected || null == SendQueue || null == SendAsyncEvent)
                     return;
@@ -826,7 +826,7 @@
                 return false;
             }
 
-            public async ValueTask Run(int index)
+            public async Task Run(int index)
             {
                 if (0 > index || base.m_config_network.max_io_thread_count <= index)
                     throw new ArgumentException($"Index {index}");
